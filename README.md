@@ -74,10 +74,3 @@ zig build test
 # Diff with a Jekyll build of the same site, ignoring whitespace
 IGNORE_WHITESPACE=1 tools/compare.sh site path/to/jekyll/_site
 ```
-
-## Limitations
-
-There is no `_data`, `_includes`, Sass, pagination, `build --watch` or Ruby
-plugin support, and kramdown-only Markdown (attribute lists, footnotes,
-tables, ...) isn't supported. Output differs from Jekyll's in whitespace, and
-where CommonMark and kramdown read Markdown differently.
