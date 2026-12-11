@@ -1,0 +1,19 @@
+---
+layout: default
+---
+<h1>{{ site.description }}</h1>
+<ul class="posts">
+{% for post in site.posts %}  <li><a href="{{ post.url | relative_url }}">{{ post.title }}</a> {{ post.date | date: "%b %-d, %Y" }}
+    <div class="excerpt">{{ post.excerpt | strip_html | strip }}</div></li>
+{% endfor %}</ul>
+<h2>Recipes</h2>
+<ul>
+{% assign recipes = site.recipes | sort: "title" %}{% for r in recipes %}  <li><a href="{{ r.url | relative_url }}">{{ r.title }}</a> serves {{ r.serves }}</li>
+{% endfor %}</ul>
+<h2>Tags</h2>
+<ul>
+{% for tag in site.tags %}  <li>{{ tag[0] }}: {{ tag[1].size }}</li>
+{% endfor %}</ul>
+<p>Snippets: {% for s in site.snippets %}{{ s.title }} {{ s.content | strip_html | strip }}{% endfor %}</p>
+<p>Notes posts: {{ site.categories.notes | map: "title" | join: ", " }}</p>
+<p>Filters: {{ "Hello, World!" | slugify }} {{ site.title | xml_escape }} {{ site.posts.size }} {{ "a,b,c" | split: "," | array_to_sentence_string }} {{ "1 2  3" | number_of_words }}</p>

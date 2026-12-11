@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{% if page.title %}{{ page.title }} | {% endif %}{{ site.title }}</title>
+{% seo title=false %}
+{% feed_meta %}
+<link rel="stylesheet" href="{{ '/assets/style.css' | relative_url }}">
+</head>
+<body>
+<nav><a href="{{ '/' | relative_url }}">Home</a> <a href="{{ '/about/' | relative_url }}">About</a></nav>
+<main>
+{{ content }}
+</main>
+<footer>Built {{ site.time | date: "%Y-%m-%d" }}</footer>
+</body>
+</html>

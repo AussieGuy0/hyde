@@ -1,0 +1,22 @@
+# A small site exercising hyde's Jekyll features. Its expected output in
+# ../expected was checked against Jekyll's build of the same site.
+title: Fixture Site
+description: A small site for hyde's end-to-end test
+url: https://example.com
+baseurl: /blog
+permalink: pretty
+author:
+  name: Jane Doe
+plugins:
+  - jekyll-feed
+  - jekyll-seo-tag
+  - jekyll-sitemap
+  - jekyll-redirect-from
+exclude:
+  - notes.txt
+collections:
+  recipes:
+    output: true
+    permalink: /recipes/:name/
+  snippets:
+    output: false

@@ -79,7 +79,8 @@ fn hello(data: ?*anyopaque, a: std.mem.Allocator, ctx: *hyde.liquid.Context, mar
 ## Development
 
 ```sh
-zig build test
+zig build test             # unit tests, and the fixture site in test/fixture
+zig build update-fixture   # after an intended output change
 # Diff with a Jekyll build of the same site, ignoring whitespace
 IGNORE_WHITESPACE=1 tools/compare.sh site path/to/jekyll/_site
 ```
