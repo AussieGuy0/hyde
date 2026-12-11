@@ -21,6 +21,8 @@ pub const markdown = @import("markdown.zig");
 pub const filters = @import("filters.zig");
 pub const util = @import("util.zig");
 pub const yaml = @import("yaml.zig");
+pub const links = @import("links.zig");
+pub const incremental = @import("incremental.zig");
 
 test {
     std.testing.refAllDecls(@This());
@@ -28,5 +30,6 @@ test {
     _ = @import("util.zig");
     _ = @import("site.zig");
     _ = @import("markdown.zig");
+    _ = @import("links.zig");
     _ = @import("filters.zig");
 }

@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zliquid = .{
-            .url = "git+https://github.com/AussieGuy0/zliquid#6040002d5a79ae7184bdfcf0a2fa1ef7cc037d26",
-            .hash = "zig-0.1.0-bk7I5UIMBgBBZas3Y_CifsdGEMwJUBs6tG70BYF1oTsb",
+            .url = "git+https://github.com/AussieGuy0/zliquid#333adb5d8bcca310ac28b326ceaaeacff1df4802",
+            .hash = "zig-0.1.0-bk7I5UwsBgAy2O8I2PHkqcfNc9xIaX_bCaVR9MXuMC7U",
         },
         .zmark = .{
             .url = "git+https://github.com/AussieGuy0/zmark#14def5cfd1f1af29dd1322125f93a6ce566e91b0",

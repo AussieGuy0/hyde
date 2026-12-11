@@ -8,6 +8,8 @@ const util = @import("util.zig");
 const markdown = @import("markdown.zig");
 const filters = @import("filters.zig");
 const plugin_mod = @import("plugin.zig");
+pub const links = @import("links.zig");
+const incremental = @import("incremental.zig");
 const Plugin = plugin_mod.Plugin;
 const Allocator = std.mem.Allocator;
 const Value = liquid.Value;
@@ -21,6 +23,10 @@ pub const Layout = struct {
     path: []const u8,
     data: Value.Object,
     content: []const u8,
+    /// The line of the file `content` starts on (after the front matter).
+    first_line: u32 = 1,
+    /// A hash of the file, for incremental rebuilds.
+    source_hash: u64 = 0,
 };
 
 /// A collection of documents: `posts` or one configured under `collections:`.
@@ -51,7 +57,14 @@ pub const Collection = struct {
         return addPermalinkSuffix(site.arena, "/:collection/:path", style);
     }
 
+    /// Liquid's `collection.key`. zliquid owns what a drop returns (it may
+    /// free it), so this returns a copy in the render arena.
     pub fn liquidGet(self: *const Collection, allocator: Allocator, key: []const u8) !?Value {
+        const v = try self.liquidGetShared(allocator, key) orelse return null;
+        return try v.clone(allocator);
+    }
+
+    fn liquidGetShared(self: *const Collection, allocator: Allocator, key: []const u8) !?Value {
         if (std.mem.eql(u8, key, "label")) return .{ .string = self.label };
         if (std.mem.eql(u8, key, "docs")) return try docsValue(allocator, self.docs.items);
         if (std.mem.eql(u8, key, "files")) {
@@ -75,7 +88,14 @@ pub const StaticFile = struct {
     dest_path: []const u8,
     collection: ?*Collection = null,
 
+    /// Liquid's `staticfile.key`. zliquid owns what a drop returns (it may
+    /// free it), so this returns a copy in the render arena.
     pub fn liquidGet(self: *const StaticFile, allocator: Allocator, key: []const u8) !?Value {
+        const v = try self.liquidGetShared(allocator, key) orelse return null;
+        return try v.clone(allocator);
+    }
+
+    fn liquidGetShared(self: *const StaticFile, allocator: Allocator, key: []const u8) !?Value {
         _ = allocator;
         const base = std.fs.path.basename(self.relative_path);
         const ext = std.fs.path.extension(base);
@@ -112,6 +132,9 @@ pub const Document = struct {
     /// The source content (after front matter); replaced by the converted
     /// content while rendering, as in Jekyll.
     content: []const u8,
+    /// The line of the source file the content starts on (after the front
+    /// matter), for error messages.
+    first_line: u32 = 1,
     output: ?[]const u8 = null,
     url: []const u8 = "",
     date: ?Time = null,
@@ -120,6 +143,10 @@ pub const Document = struct {
     /// Whether the document is being rendered (to avoid rendering its excerpt
     /// from within itself recursively).
     rendering: bool = false,
+    /// A hash of the source file (null for pages plugins make), and what
+    /// rendering it depended on: for incremental rebuilds.
+    source_hash: ?u64 = null,
+    deps: ?*incremental.Deps = null,
 
     pub fn isMarkdown(self: *const Document) bool {
         return self.site.isMarkdownExt(self.ext);
@@ -170,7 +197,14 @@ pub const Document = struct {
         return .{ .string = ex.output orelse ex.content };
     }
 
-    pub fn liquidGet(self_const: *const Document, allocator: Allocator, key: []const u8) !?Value {
+    /// Liquid's `document.key`. zliquid owns what a drop returns (it may
+    /// free it), so this returns a copy in the render arena.
+    pub fn liquidGet(self: *const Document, allocator: Allocator, key: []const u8) !?Value {
+        const v = try self.liquidGetShared(allocator, key) orelse return null;
+        return try v.clone(allocator);
+    }
+
+    fn liquidGetShared(self_const: *const Document, allocator: Allocator, key: []const u8) !?Value {
         const self: *Document = @constCast(self_const);
         const eql = std.mem.eql;
         if (eql(u8, key, "content")) return .{ .string = self.content };
@@ -203,6 +237,7 @@ pub const Document = struct {
                 if (eql(u8, key, "collection")) return if (self.collection) |c| Value{ .string = c.label } else .nil;
                 if (self.kind == .document) {
                     if (eql(u8, key, "next") or eql(u8, key, "previous")) {
+                        self.site.markSiteWide();
                         const c = self.collection orelse return .nil;
                         const docs = c.docs.items;
                         for (docs, 0..) |d, i| if (d == self) {
@@ -282,6 +317,18 @@ pub const Site = struct {
     plugin_state: std.StringHashMapUnmanaged(*anyopaque) = .empty,
     /// Cached Liquid values.
     posts_value: ?Value = null,
+    /// A hash of the configuration files.
+    config_hash: u64 = 0,
+    /// The previous build, for an incremental one (set before `build`), and
+    /// what changed since.
+    cache: ?*const incremental.Cache = null,
+    changes: ?incremental.Changes = null,
+    /// The dependencies of the document being rendered.
+    tracking: ?*incremental.Deps = null,
+    /// Files written (path under the destination → content hash) and static
+    /// files copied, by this build.
+    written: std.StringHashMapUnmanaged(u64) = .empty,
+    copied: std.StringHashMapUnmanaged(incremental.FileStamp) = .empty,
 
     pub fn init(arena: Allocator, io: std.Io, all_plugins: []const Plugin, options: Options) !*Site {
         const site = try arena.create(Site);
@@ -394,6 +441,7 @@ pub const Site = struct {
                 if (err == error.FileNotFound and self.options.config_files.len == 0) continue;
                 return self.fail("could not read config {s}: {s}", .{ path, @errorName(err) });
             };
+            self.config_hash = std.hash.Wyhash.hash(self.config_hash, text);
             var diag: yaml.Diagnostic = .{};
             const v = yaml.parseDiag(a, text, &diag) catch |err| switch (err) {
                 error.InvalidYaml => return self.fail("{s}:{d}: {s}", .{ path, diag.line, diag.message }),
@@ -523,15 +571,24 @@ pub const Site = struct {
         return null;
     }
 
-    fn parseFrontMatter(self: *Site, rel: []const u8, text: []const u8) !struct { data: Value.Object, content: []const u8, has: bool } {
+    const FrontMatter = struct {
+        data: Value.Object,
+        content: []const u8,
+        has: bool,
+        /// The line the content starts on.
+        first_line: u32 = 1,
+    };
+
+    fn parseFrontMatter(self: *Site, rel: []const u8, text: []const u8) !FrontMatter {
         const fm = splitFrontMatter(text) orelse return .{ .data = Value.Object.init(self.arena), .content = text, .has = false };
+        const first_line: u32 = @intCast(std.mem.count(u8, text[0 .. text.len - fm.content.len], "\n") + 1);
         var diag: yaml.Diagnostic = .{};
         const v = yaml.parseDiag(self.arena, fm.yaml, &diag) catch |err| switch (err) {
             // The front matter starts on the line after the opening "---".
             error.InvalidYaml => return self.fail("{s}:{d}: invalid front matter: {s}", .{ rel, diag.line + 1, diag.message }),
             else => |e| return e,
         };
-        return .{ .data = if (v == .object) v.object else Value.Object.init(self.arena), .content = fm.content, .has = true };
+        return .{ .data = if (v == .object) v.object else Value.Object.init(self.arena), .content = fm.content, .has = true, .first_line = first_line };
     }
 
     fn readLayouts(self: *Site) !void {
@@ -544,7 +601,7 @@ pub const Site = struct {
             const inner = rel[dir_name.len + 1 ..];
             const name = inner[0 .. inner.len - std.fs.path.extension(base).len];
             const layout = try self.arena.create(Layout);
-            layout.* = .{ .name = name, .path = rel, .data = fm.data, .content = fm.content };
+            layout.* = .{ .name = name, .path = rel, .data = fm.data, .content = fm.content, .first_line = fm.first_line, .source_hash = incremental.hash(text) };
             try self.layouts.put(self.arena, name, layout);
         }
     }
@@ -622,6 +679,8 @@ pub const Site = struct {
             }
             const dir = std.fs.path.dirname(rel) orelse "";
             const doc = try self.newPage(dir, std.fs.path.basename(rel), fm.data, fm.content);
+            doc.first_line = fm.first_line;
+            doc.source_hash = incremental.hash(text);
             if (!self.publishes(doc)) continue;
             try self.pages.append(self.arena, doc);
         }
@@ -690,6 +749,9 @@ pub const Site = struct {
                 continue;
             }
             const doc = try self.newDocument(c, rel, fm.data, fm.content);
+            doc.first_line = fm.first_line;
+            doc.source_hash = incremental.hash(text);
+            if (doc.excerpt) |ex| ex.first_line = fm.first_line;
             if (!self.publishes(doc)) continue;
             try c.docs.append(a, doc);
         }
@@ -870,17 +932,53 @@ pub const Site = struct {
 
     /// Render every document and page, as Jekyll does: collections (posts
     /// first), then pages.
+    ///
+    /// With `cache` set, documents whose previous rendering still holds are
+    /// reused instead (see incremental.zig).
     pub fn render(self: *Site) !void {
+        // After a configuration change, everything is rendered again.
+        if (self.cache) |c| if (c.config_hash == self.config_hash) {
+            self.changes = try incremental.Changes.compute(self.arena, c, self);
+        };
         for (self.collections.items) |c| {
-            for (c.docs.items) |doc| try self.renderDocument(doc);
+            for (c.docs.items) |doc| try self.renderOrReuse(doc);
         }
-        for (self.pages.items) |doc| try self.renderDocument(doc);
+        for (self.pages.items) |doc| try self.renderOrReuse(doc);
+    }
+
+    fn renderOrReuse(self: *Site, doc: *Document) !void {
+        if (self.changes) |*ch| {
+            if (try ch.reuse(self.cache.?, self, doc)) return;
+            ch.rendered += 1;
+        }
+        try self.renderDocument(doc);
+    }
+
+    /// Note that the document being rendered reads site-wide lists.
+    pub fn markSiteWide(self: *Site) void {
+        if (self.tracking) |d| d.site_wide = true;
+    }
+
+    fn trackLayout(self: *Site, name: ?Value) !void {
+        const n = name orelse return;
+        if (n != .string) return;
+        if (self.tracking) |d| try d.addLayout(self.arena, n.string);
     }
 
     /// Render one document: Liquid, then the converter, then layouts.
     pub fn renderDocument(self: *Site, doc: *Document) !void {
         doc.rendering = true;
         defer doc.rendering = false;
+        // An excerpt's dependencies are its document's.
+        const owner = doc.parent orelse doc;
+        if (owner.deps == null) {
+            owner.deps = try self.arena.create(incremental.Deps);
+            owner.deps.?.* = .{};
+        }
+        const saved_tracking = self.tracking;
+        self.tracking = owner.deps;
+        defer self.tracking = saved_tracking;
+        if (doc.kind != .excerpt) try self.trackLayout(doc.data.get("layout"));
         self.log("Rendering: {s}", .{doc.relative_path});
         var layout_data: ?Value.Object = null;
         if (doc.kind != .excerpt) {
@@ -888,7 +986,8 @@ pub const Site = struct {
         }
         var content = doc.content;
         if (doc.hasLiquid()) {
-            content = try self.renderLiquid(content, doc, doc.relative_path, null, layout_data);
+            const label = if (doc.parent) |p| p.relative_path else doc.relative_path;
+            content = try self.renderLiquid(.{ .text = content, .label = label, .first_line = doc.first_line }, doc, null, layout_data);
         }
         content = try self.convert(doc, content);
         doc.content = content;
@@ -934,7 +1033,8 @@ pub const Site = struct {
             while (it.next()) |e| try next_merged.put(e.key_ptr.*, e.value_ptr.*);
             try deepMerge(self.arena, &next_merged, merged);
             merged = next_merged;
-            output = try self.renderLiquid(layout.content, doc, layout.path, output, merged);
+            output = try self.renderLiquid(.{ .text = layout.content, .label = layout.path, .first_line = layout.first_line }, doc, output, merged);
+            try self.trackLayout(layout.data.get("layout"));
             const next = self.layoutFor(layout.data.get("layout")) orelse break;
             for (used.items) |u| if (u == next) return output;
             try used.append(self.arena, next);
@@ -945,7 +1045,7 @@ pub const Site = struct {
 
     /// Render Liquid with the site payload: `site`, `page`, and `content` and
     /// `layout` when given.
-    pub fn renderLiquid(self: *Site, source: []const u8, page: ?*Document, label: []const u8, content: ?[]const u8, layout: ?Value.Object) ![]const u8 {
+    pub fn renderLiquid(self: *Site, source: Source, page: ?*Document, content: ?[]const u8, layout: ?Value.Object) ![]const u8 {
         var vars = std.ArrayList(Var).empty;
         try vars.append(self.arena, .{ .name = "page", .value = if (page) |p| Value{ .drop = liquid.Drop.of(p) } else .nil });
         if (content) |c| try vars.append(self.arena, .{ .name = "content", .value = .{ .string = c } });
@@ -955,22 +1055,41 @@ pub const Site = struct {
             try vars.append(self.arena, .{ .name = "highlighter_prefix", .value = .{ .string = markdown.raw_open } });
             try vars.append(self.arena, .{ .name = "highlighter_suffix", .value = .{ .string = markdown.raw_close } });
         };
-        return self.renderTemplate(source, label, vars.items);
+        return self.renderSource(source, vars.items);
     }
 
     pub const Var = struct { name: []const u8, value: Value };
 
+    /// A Liquid template's text, and where it comes from, for error messages.
+    pub const Source = struct {
+        text: []const u8,
+        /// The file it is in (relative to the source), or another label.
+        label: []const u8,
+        /// The line of the file the text starts on.
+        first_line: u32 = 1,
+    };
+
     /// Render a Liquid template with the site's tags and filters. Besides
     /// `vars`, templates see `site`, `jekyll`, `hyde` and `paginator`.
     pub fn renderTemplate(self: *Site, source: []const u8, label: []const u8, vars: []const Var) ![]const u8 {
+        return self.renderSource(.{ .text = source, .label = label }, vars);
+    }
+
+    /// `renderTemplate` for a template that starts partway into a file.
+    pub fn renderSource(self: *Site, src: Source, vars: []const Var) ![]const u8 {
+        const source = src.text;
         var render_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer render_arena.deinit();
         const ra = render_arena.allocator();
         var tmpl = liquid.Template.init(ra);
+        // Unknown tags, unclosed blocks and stray tokens are errors.
+        tmpl.strict = true;
         for (self.tags.items) |t| try tmpl.registerTag(t.name, t.tag);
         for (self.filters.items) |f| try tmpl.registerFilter(f.name, f.filter);
         tmpl.parse(source) catch |err| {
-            return self.fail("Liquid syntax error in {s}: {s}", .{ label, tmpl.parse_error orelse @errorName(err) });
+            if (err != error.SyntaxError) return self.fail("could not parse {s}: {s}", .{ src.label, @errorName(err) });
+            const message = tmpl.parse_error_message orelse tmpl.parse_error orelse @errorName(err);
+            return self.templateError(src, tmpl.parse_error_position, "Liquid syntax error", message);
         };
         var ctx = try liquid.Context.init(ra);
         ctx.now = self.time.epoch;
@@ -982,9 +1101,26 @@ pub const Site = struct {
         try ctx.set("hyde", try self.jekyllValue());
         for (vars) |v| try ctx.set(v.name, v.value);
         return tmpl.renderWithContext(self.arena, &ctx) catch |err| {
-            const detail = ctx.takeErrorDetail();
-            return self.fail("Liquid error in {s}: {s}", .{ label, detail orelse liquid.errorMessage(err) });
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            if (err == error.BuildFailed) return error.BuildFailed;
+            const message = ctx.takeErrorDetail() orelse liquid.errorMessage(err);
+            if (ctx.error_template) |partial| {
+                return self.fail("{s}: Liquid error in '{s}' (line {d}): {s}", .{ src.label, partial, ctx.error_line, message });
+            }
+            return self.templateError(src, .{ .line = ctx.error_line, .column = ctx.error_column }, "Liquid error", message);
         };
+    }
+
+    /// Report a template error at `pos` (in the template's text) as
+    /// "file:line:column: kind: message", with the line and a caret under
+    /// the column.
+    fn templateError(self: *Site, src: Source, pos: liquid.Template.Position, kind: []const u8, message: []const u8) error{BuildFailed} {
+        if (pos.line == 0) return self.fail("{s}: {s}: {s}", .{ src.label, kind, message });
+        const file_line = pos.line + src.first_line - 1;
+        var snippet: []const u8 = "";
+        if (util.templateSnippet(self.arena, src.text, pos.line, pos.column, file_line)) |sn| snippet = std.mem.trimEnd(u8, sn, "\n") else |_| {}
+        if (pos.column == 0) return self.fail("{s}:{d}: {s}: {s}\n{s}", .{ src.label, file_line, kind, message, snippet });
+        return self.fail("{s}:{d}:{d}: {s}: {s}\n{s}", .{ src.label, file_line, pos.column, kind, message, snippet });
     }
 
     pub const version = "0.1.0";
@@ -1008,11 +1144,19 @@ pub const Site = struct {
 
     // ---------------------------------------------------------------- liquid
 
-    pub fn liquidGet(self_const: *const Site, allocator: Allocator, key: []const u8) !?Value {
+    /// Liquid's `site.key`. zliquid owns what a drop returns (it may
+    /// free it), so this returns a copy in the render arena.
+    pub fn liquidGet(self: *const Site, allocator: Allocator, key: []const u8) !?Value {
+        const v = try self.liquidGetShared(allocator, key) orelse return null;
+        return try v.clone(allocator);
+    }
+
+    fn liquidGetShared(self_const: *const Site, allocator: Allocator, key: []const u8) !?Value {
         const self: *Site = @constCast(self_const);
         const eql = std.mem.eql;
         if (eql(u8, key, "time")) return .{ .string = try util.formatTime(allocator, self.time) };
         if (eql(u8, key, "posts")) {
+            self.markSiteWide();
             if (self.posts_value == null) {
                 const posts = self.collection("posts").?.docs.items;
                 const items = try self.arena.alloc(Value, posts.len);
@@ -1021,8 +1165,12 @@ pub const Site = struct {
             }
             return self.posts_value;
         }
-        if (eql(u8, key, "pages")) return try docsValue(allocator, self.pages.items);
+        if (eql(u8, key, "pages")) {
+            self.markSiteWide();
+            return try docsValue(allocator, self.pages.items);
+        }
         if (eql(u8, key, "html_pages")) {
+            self.markSiteWide();
             var list = std.ArrayList(*Document).empty;
             for (self.pages.items) |p| {
                 const ext = p.outputExt();
@@ -1031,11 +1179,13 @@ pub const Site = struct {
             return try docsValue(allocator, list.items);
         }
         if (eql(u8, key, "static_files")) {
+            self.markSiteWide();
             const items = try allocator.alloc(Value, self.static_files.items.len);
             for (self.static_files.items, 0..) |f, i| items[i] = .{ .drop = liquid.Drop.of(f) };
             return .{ .array = items };
         }
         if (eql(u8, key, "collections")) {
+            self.markSiteWide();
             const sorted = try allocator.dupe(*Collection, self.collections.items);
             std.mem.sort(*Collection, sorted, {}, struct {
                 fn lt(_: void, a: *Collection, b: *Collection) bool {
@@ -1047,14 +1197,21 @@ pub const Site = struct {
             return .{ .array = items };
         }
         if (eql(u8, key, "documents")) {
+            self.markSiteWide();
             var list = std.ArrayList(*Document).empty;
             for (self.collections.items) |c| try list.appendSlice(allocator, c.docs.items);
             return try docsValue(allocator, list.items);
         }
-        if (eql(u8, key, "tags") or eql(u8, key, "categories")) return try self.postsBy(allocator, key);
+        if (eql(u8, key, "tags") or eql(u8, key, "categories")) {
+            self.markSiteWide();
+            return try self.postsBy(allocator, key);
+        }
         if (eql(u8, key, "data")) return self.config.get("data") orelse Value{ .object = Value.Object.init(allocator) };
         if (!eql(u8, key, "posts")) {
-            if (self.collection(key)) |c| return try docsValue(allocator, c.docs.items);
+            if (self.collection(key)) |c| {
+                self.markSiteWide();
+                return try docsValue(allocator, c.docs.items);
+            }
         }
         return self.config.get(key);
     }
@@ -1090,11 +1247,12 @@ pub const Site = struct {
     // ---------------------------------------------------------------- writing
 
     /// Write every output to the destination, which is emptied first (except
-    /// `keep_files`).
+    /// `keep_files`). In an incremental build, files whose content didn't
+    /// change are left alone and files no longer produced are removed instead.
     pub fn write(self: *Site) !void {
         const a = self.arena;
         const cwd = std.Io.Dir.cwd();
-        try self.cleanDestination();
+        if (self.cache == null) try self.cleanDestination();
         try cwd.createDirPath(self.io, self.dest);
         for (self.collections.items) |c| {
             if (!c.writes()) continue;
@@ -1104,7 +1262,33 @@ pub const Site = struct {
         for (self.pages.items) |doc| try self.writeOutput(try doc.destPath(a), doc.output orelse "");
         for (self.static_files.items) |f| try self.copyStatic(f);
         for (self.extra_files.items) |f| try self.writeOutput(f.path, f.content);
+        if (self.cache) |c| self.removeStale(c);
         for (self.plugins.items) |p| if (p.post_write) |f| try f(self);
+    }
+
+    fn destExists(self: *Site, path: []const u8) bool {
+        std.Io.Dir.cwd().access(self.io, path, .{}) catch return false;
+        return true;
+    }
+
+    /// Remove the files the previous build wrote that this one didn't.
+    fn removeStale(self: *Site, cache: *const incremental.Cache) void {
+        const cwd = std.Io.Dir.cwd();
+        inline for (.{ "outputs", "statics" }) |field| {
+            var it = @field(cache, field).keyIterator();
+            while (it.next()) |k| {
+                if (self.written.contains(k.*) or self.copied.contains(k.*)) continue;
+                const path = std.fs.path.join(self.arena, &.{ self.dest, k.* }) catch continue;
+                self.log("Removing: {s}", .{path});
+                cwd.deleteFile(self.io, path) catch continue;
+                // And the directories it leaves empty.
+                var dir = std.fs.path.dirname(path);
+                while (dir) |d| : (dir = std.fs.path.dirname(d)) {
+                    if (d.len <= self.dest.len) break;
+                    cwd.deleteDir(self.io, d) catch break;
+                }
+            }
+        }
     }
 
     fn cleanDestination(self: *Site) !void {
@@ -1130,6 +1314,10 @@ pub const Site = struct {
     pub fn writeOutput(self: *Site, rel: []const u8, content: []const u8) !void {
         const path = try std.fs.path.join(self.arena, &.{ self.dest, rel });
         const cwd = std.Io.Dir.cwd();
+        const key = std.mem.trimStart(u8, rel, "/");
+        const h = incremental.hash(content);
+        try self.written.put(self.arena, key, h);
+        if (self.cache) |c| if (c.outputs.get(key)) |before| if (before == h and self.destExists(path)) return;
         if (std.fs.path.dirname(path)) |d| try cwd.createDirPath(self.io, d);
         self.log("Writing: {s}", .{path});
         cwd.writeFile(self.io, .{ .sub_path = path, .data = content }) catch |err|
@@ -1138,17 +1326,28 @@ pub const Site = struct {
 
     fn copyStatic(self: *Site, f: *StaticFile) !void {
         const src = try std.fs.path.join(self.arena, &.{ self.source, f.relative_path });
-        const dst = try std.fs.path.join(self.arena, &.{ self.dest, try util.unescapePath(self.arena, f.dest_path) });
+        const rel = try util.unescapePath(self.arena, f.dest_path);
+        const dst = try std.fs.path.join(self.arena, &.{ self.dest, rel });
         const cwd = std.Io.Dir.cwd();
+        const key = std.mem.trimStart(u8, rel, "/");
+        const stat = cwd.statFile(self.io, src, .{}) catch |err|
+            return self.fail("could not read {s}: {s}", .{ src, @errorName(err) });
+        const stamp: incremental.FileStamp = .{ .size = stat.size, .mtime = stat.mtime.nanoseconds };
+        try self.copied.put(self.arena, key, stamp);
+        if (self.cache) |c| if (c.statics.get(key)) |before| if (std.meta.eql(before, stamp) and self.destExists(dst)) return;
         if (std.fs.path.dirname(dst)) |d| try cwd.createDirPath(self.io, d);
         cwd.copyFile(src, cwd, dst, self.io, .{}) catch |err|
             return self.fail("could not copy {s}: {s}", .{ src, @errorName(err) });
     }
 
-    /// Read, render and write the site.
+    /// Read, render and write the site, warning about broken links (unless
+    /// `check_links: false` is in the config).
     pub fn build(self: *Site) !void {
         try self.read();
         try self.render();
+        if (if (self.config.get("check_links")) |v| v.isTruthy() else true) {
+            _ = links.report(self, try links.check(self));
+        }
         try self.write();
     }
 };

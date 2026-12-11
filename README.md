@@ -12,6 +12,7 @@ Requires Zig 0.17.1.
 zig build -Doptimize=ReleaseSafe
 ./zig-out/bin/hyde build -s site                # writes site/_site
 ./zig-out/bin/hyde serve -s site --livereload   # http://127.0.0.1:4000/
+./zig-out/bin/hyde check -s site                # fails on broken links
 ```
 
 `hyde --help` lists the options. `--time` (or `SOURCE_DATE_EPOCH`) fixes
@@ -19,9 +20,16 @@ zig build -Doptimize=ReleaseSafe
 `jekyll.environment`.
 
 `hyde serve` rebuilds when the source changes, `_config.yml` included, and
-keeps serving the last good build if a rebuild fails. As `jekyll serve` does,
-it sets `site.url` to the server's address in development and serves the site
-under its `baseurl`. `--livereload` reloads open pages after each rebuild.
+keeps serving the last good build if a rebuild fails. Rebuilds are
+incremental: only the pages a change can affect are rendered again, and only
+files whose content changed are written. As `jekyll serve` does, it sets
+`site.url` to the server's address in development and serves the site under
+its `baseurl`. `--livereload` reloads open pages after each rebuild.
+
+Every build warns about internal links (`href` and `src`, `#anchors`
+included) that lead nowhere; `hyde check` fails on them instead, for CI.
+External links aren't checked. `check_links: false` in the config turns the
+warnings off.
 
 ## Features
 
@@ -29,7 +37,8 @@ under its `baseurl`. `--livereload` reloads open pages after each rebuild.
   YAML it doesn't support (anchors, tags, duplicate keys, ...) is an error
   naming the file and line.
 - Liquid with [zliquid](https://github.com/AussieGuy0/zliquid) and Jekyll's
-  filters.
+  filters, parsed strictly: unknown tags and malformed tags are errors, shown
+  with the file, line and column and the offending line.
 - Markdown as CommonMark with [zmark](https://github.com/AussieGuy0/zmark),
   with smart punctuation and GitHub-style heading ids.
 - Layouts, pages, static files and collections (`_posts` included), with
@@ -40,8 +49,8 @@ under its `baseurl`. `--livereload` reloads open pages after each rebuild.
 Everything else is a plugin in `plugins/`, enabled by name in the config's
 `plugins:` list. Jekyll's gem names work:
 
-- `seo` (jekyll-seo-tag), `feed` (jekyll-feed) and `redirect_from`
-  (jekyll-redirect-from).
+- `seo` (jekyll-seo-tag), `feed` (jekyll-feed), `sitemap` (jekyll-sitemap)
+  and `redirect_from` (jekyll-redirect-from).
 - `highlight`: Rouge-compatible highlighting for Java, Kotlin, JavaScript,
   Ruby, shell, YAML, XML, HTML, CSS, INI and Clojure.
 

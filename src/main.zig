@@ -6,10 +6,13 @@ const serve = @import("serve.zig");
 const usage =
     \\Usage: hyde build [options]
     \\       hyde serve [options]
+    \\       hyde check [options]
     \\
-    \\Builds a Jekyll-compatible site. `serve` also serves it over HTTP and
-    \\rebuilds it when the source changes; in development it sets `site.url`
-    \\to the server's address, as `jekyll serve` does.
+    \\Builds a Jekyll-compatible site, warning about broken internal links.
+    \\`serve` also serves it over HTTP and rebuilds it when the source
+    \\changes; in development it sets `site.url` to the server's address, as
+    \\`jekyll serve` does. `check` renders the site without writing it and
+    \\fails if any internal link or #anchor leads nowhere.
     \\
     \\Options:
     \\  -s, --source DIR         Source directory (default: .)
@@ -83,7 +86,8 @@ pub fn main(init: std.process.Init) !void {
     }
     const cmd = command orelse "build";
     const serving = std.mem.eql(u8, cmd, "serve") or std.mem.eql(u8, cmd, "s");
-    if (!serving and !std.mem.eql(u8, cmd, "build") and !std.mem.eql(u8, cmd, "b")) return fail(io, "unknown command; see hyde --help");
+    const checking = std.mem.eql(u8, cmd, "check");
+    if (!serving and !checking and !std.mem.eql(u8, cmd, "build") and !std.mem.eql(u8, cmd, "b")) return fail(io, "unknown command; see hyde --help");
     if (!serving) if (serve_flag) |f| return fail(io, try std.fmt.allocPrint(arena, "{s} is only for hyde serve", .{f}));
     options.config_files = config_files.items;
     if (init.environ_map.get("JEKYLL_ENV")) |e| options.environment = try arena.dupe(u8, e);
@@ -98,6 +102,17 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const site = hyde.Site.init(arena, io, &plugins.all, options) catch |err| return exitWith(err);
+    if (checking) {
+        site.read() catch |err| return exitWith(err);
+        site.render() catch |err| return exitWith(err);
+        const n = hyde.links.report(site, hyde.links.check(site) catch |err| return exitWith(err));
+        if (n > 0) {
+            std.debug.print("{d} broken link(s)\n", .{n});
+            std.process.exit(1);
+        }
+        std.debug.print("No broken links\n", .{});
+        return;
+    }
     site.build() catch |err| return exitWith(err);
     std.debug.print("Built site into {s}\n", .{site.dest});
 }

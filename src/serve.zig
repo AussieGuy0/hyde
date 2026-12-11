@@ -35,6 +35,8 @@ const State = struct {
     baseurl: []const u8 = "",
     /// Bumped after each successful build, for live reload.
     generation: std.atomic.Value(u64) = .init(0),
+    /// What the last successful build leaves for the next, incremental one.
+    cache: ?*hyde.incremental.Cache = null,
 };
 
 /// The URL `jekyll serve` gives `site.url`.
@@ -110,8 +112,20 @@ fn build(state: *State) !void {
     }
     state.lock.lockUncancelable(state.io);
     defer state.lock.unlock(state.io);
+    // After a failure the destination may be half written: build it all.
+    errdefer if (state.cache) |c| {
+        c.deinit(state.gpa);
+        state.cache = null;
+    };
     const site = try hyde.Site.init(arena.allocator(), state.io, state.plugins, state.site_options);
+    site.cache = state.cache;
     try site.build();
+    const cache = try hyde.incremental.Cache.fromSite(state.gpa, site);
+    if (state.cache) |old| old.deinit(state.gpa);
+    state.cache = cache;
+    if (site.changes) |ch| {
+        std.debug.print("Rendered {d} of {d} documents.\n", .{ ch.rendered, ch.rendered + ch.reused });
+    } else if (site.cache != null) std.debug.print("Rendered everything (the configuration changed).\n", .{});
     if (state.arena) |old| {
         old.deinit();
         state.gpa.destroy(old);
@@ -154,14 +168,16 @@ fn watch(state: *State) Io.Cancelable!void {
 
         var changed: [5][]const u8 = undefined;
         const n = countChanges(&prev, &next, &changed);
+        if (n > 0) {
+            std.debug.print("Regenerating: {d} file(s) changed\n", .{n});
+            for (changed[0..@min(n, changed.len)]) |p| std.debug.print("    {s}\n", .{p});
+            if (n > changed.len) std.debug.print("    ...\n", .{});
+        }
+        // Removed files' names are in the old snapshot: free it only now.
         prev_arena.deinit();
         prev_arena = next_arena;
         prev = next;
         if (n == 0) continue;
-
-        std.debug.print("Regenerating: {d} file(s) changed\n", .{n});
-        for (changed[0..@min(n, changed.len)]) |p| std.debug.print("    {s}\n", .{p});
-        if (n > changed.len) std.debug.print("    ...\n", .{});
         const start = Io.Timestamp.now(io, .awake);
         build(state) catch |err| {
             if (err != error.BuildFailed) std.debug.print("error: {s}\n", .{@errorName(err)});

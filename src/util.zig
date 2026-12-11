@@ -294,3 +294,70 @@ test "stripHtml and escapeOnce" {
     try std.testing.expectEqualStrings("a b", try stripHtml(a, "<p>a <!-- x --><b>b</b></p>"));
     try std.testing.expectEqualStrings("&amp; &amp; &#39; &lt;", try escapeOnce(a, "& &amp; ' <"));
 }
+
+/// Line `line` of `text` (1-based) with a caret under `column` (1-based,
+/// in code points; 0 for none), numbered as `number`:
+///
+///    12 | {{ page.title | frob }}
+///       |                 ^
+///
+/// Long lines are cut down to the part around the column.
+pub fn templateSnippet(a: Allocator, text: []const u8, line: u32, column: u32, number: u32) ![]const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var i: u32 = 1;
+    var content: []const u8 = "";
+    while (lines.next()) |l| : (i += 1) {
+        if (i == line) {
+            content = std.mem.trimEnd(u8, l, "\r");
+            break;
+        }
+    } else return "";
+    // The byte offset of the column.
+    var col_byte: usize = 0;
+    if (column > 0) {
+        var it = std.unicode.Utf8View.initUnchecked(content).iterator();
+        var c: u32 = 1;
+        while (c < column) : (c += 1) {
+            if (it.nextCodepointSlice() == null) break;
+        }
+        col_byte = it.i;
+    }
+    // Keep about 100 bytes, starting a little before the column.
+    const window = 100;
+    var start: usize = 0;
+    if (content.len > window and col_byte > 40) start = col_byte - 40;
+    while (start > 0 and start < content.len and (content[start] & 0xC0) == 0x80) start -= 1;
+    var end = @min(content.len, start + window);
+    while (end < content.len and (content[end] & 0xC0) == 0x80) end += 1;
+    const prefix: []const u8 = if (start > 0) "..." else "";
+    const suffix: []const u8 = if (end < content.len) "..." else "";
+
+    var out = std.ArrayList(u8).empty;
+    const num = try std.fmt.allocPrint(a, "{d}", .{number});
+    try out.print(a, " {s} | {s}{s}{s}\n", .{ num, prefix, content[start..end], suffix });
+    if (column > 0 and col_byte >= start) {
+        try out.append(a, ' ');
+        try out.appendNTimes(a, ' ', num.len);
+        try out.appendSlice(a, " | ");
+        try out.appendNTimes(a, ' ', prefix.len);
+        // Tabs stay tabs, so the caret lines up.
+        var it = std.unicode.Utf8View.initUnchecked(content[start..col_byte]).iterator();
+        while (it.nextCodepointSlice()) |cp| try out.append(a, if (cp[0] == '\t') '\t' else ' ');
+        try out.appendSlice(a, "^\n");
+    }
+    return out.items;
+}
+
+test templateSnippet {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings(
+        " 12 | b {{ x }}\n    |   ^\n",
+        try templateSnippet(a, "a\nb {{ x }}\nc", 2, 3, 12),
+    );
+    try std.testing.expectEqualStrings(
+        " 1 | \té {%\n   | \t  ^\n",
+        try templateSnippet(a, "\té {%", 1, 4, 1),
+    );
+}
