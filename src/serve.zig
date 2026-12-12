@@ -409,17 +409,31 @@ fn contentType(path: []const u8) []const u8 {
 
 // --------------------------------------------------------------- live reload
 
+/// The page-side script. On each rebuild it fetches the page again and swaps
+/// in the new `<body>`, keeping the scroll position, instead of reloading.
+/// It falls back to a full reload when the `<head>` changed (new CSS, say).
+const livereload_script =
+    \\(function(P,g){
+    \\function c(){var es=new EventSource(P+"?since="+g);
+    \\es.onmessage=function(e){es.close();g=e.data;swap()}}
+    \\function swap(){var x=scrollX,y=scrollY;
+    \\fetch(location.href,{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t){
+    \\var d=new DOMParser().parseFromString(t,"text/html");
+    \\if(d.head.innerHTML!==document.head.innerHTML)return location.reload();
+    \\document.title=d.title;document.body.replaceWith(d.body);scrollTo(x,y);c()
+    \\}).catch(c)}
+    \\c()})
+;
+
 /// Add the reload script before `</body>` (or at the end).
 fn injectLiveReload(arena: Allocator, html: []const u8, generation: u64) ![]const u8 {
-    const script = try std.fmt.allocPrint(arena,
-        \\<script>new EventSource("{s}?since={d}").onmessage=function(){{location.reload()}};</script>
-    , .{ livereload_path, generation });
+    const script = try std.fmt.allocPrint(arena, "<script>{s}(\"{s}\",{d});</script>", .{ livereload_script, livereload_path, generation });
     const at = std.mem.findLast(u8, html, "</body>") orelse html.len;
     return std.mem.concat(arena, u8, &.{ html[0..at], script, html[at..] });
 }
 
-/// Hold the connection open as an event stream and send "reload" once a build
-/// newer than `since` finishes.
+/// Hold the connection open as an event stream and send the new generation
+/// once a build newer than `since` finishes.
 fn liveReload(state: *State, request: *http.Server.Request, query: []const u8) !void {
     const io = state.io;
     var since = state.generation.load(.acquire);
@@ -434,7 +448,8 @@ fn liveReload(state: *State, request: *http.Server.Request, query: []const u8) !
     var ticks: usize = 0;
     while (true) {
         if (state.generation.load(.acquire) != since) {
-            try out.writeAll("data: reload\n\n");
+            var buf: [48]u8 = undefined;
+            try out.writeAll(try std.fmt.bufPrint(&buf, "data: {d}\n\n", .{state.generation.load(.acquire)}));
             try out.flush();
             return;
         }
@@ -455,7 +470,8 @@ test "content types and live reload injection" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const out = try injectLiveReload(arena.allocator(), "<html><body>hi</body></html>", 3);
-    try std.testing.expectEqualStrings("<html><body>hi<script>new EventSource(\"/__hyde/livereload?since=3\").onmessage=function(){location.reload()};</script></body></html>", out);
+    try std.testing.expect(std.mem.startsWith(u8, out, "<html><body>hi<script>(function(P,g){"));
+    try std.testing.expect(std.mem.endsWith(u8, out, "(\"/__hyde/livereload\",3);</script></body></html>"));
 }
 
 test "default url" {

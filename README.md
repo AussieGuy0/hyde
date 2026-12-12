@@ -24,7 +24,7 @@ keeps serving the last good build if a rebuild fails. Rebuilds are
 incremental: only the pages a change can affect are rendered again, and only
 files whose content changed are written. As `jekyll serve` does, it sets
 `site.url` to the server's address in development and serves the site under
-its `baseurl`. `--livereload` reloads open pages after each rebuild.
+its `baseurl`. `--livereload` refreshes open pages after each rebuild, swapping in the new body and keeping the scroll position.
 
 Every build warns about internal links (`href` and `src`, `#anchors`
 included) that lead nowhere; `hyde check` fails on them instead, for CI.
