@@ -32,4 +32,5 @@ test {
     _ = @import("markdown.zig");
     _ = @import("links.zig");
     _ = @import("filters.zig");
+    _ = @import("incremental.zig");
 }

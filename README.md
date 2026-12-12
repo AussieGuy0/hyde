@@ -43,6 +43,11 @@ warnings off.
   with smart punctuation and GitHub-style heading ids.
 - Layouts, pages, static files and collections (`_posts` included), with
   Jekyll's permalinks.
+- `asset_url`, a filter for cache busting: `{{ '/css/site.css' | asset_url }}`
+  is the file's `relative_url` with a hash of its content appended
+  (`/css/site.css?v=1a2b3c4d`), so browsers fetch it again exactly when it
+  changes. Naming a file that doesn't exist is an error. Under `hyde serve`,
+  changing the file re-renders only the pages that use it.
 
 ## Plugins
 
@@ -53,6 +58,30 @@ Everything else is a plugin in `plugins/`, enabled by name in the config's
   and `redirect_from` (jekyll-redirect-from).
 - `highlight`: Rouge-compatible highlighting for Java, Kotlin, JavaScript,
   Ruby, shell, YAML, XML, HTML, CSS, INI and Clojure.
+- `social_cards`: a 1200x630 PNG for each post with its title, the site's
+  name, a footer and the date, for link previews. It becomes the post's
+  `image`, which `seo` writes as `og:image`. Posts with their own `image`, or
+  `social_card: false`, are left alone. It is configured under
+  `social_cards:`, with every setting optional:
+
+  ```yaml
+  social_cards:
+    collections: [posts]           # which collections get cards
+    dir: /assets/social-cards      # where the images are written
+    background: "#ffffff"
+    color: "#111111"               # the title
+    muted: "#6b7280"               # the footer and date
+    accent: "#2563eb"              # the top bar and site name
+    site_name: My Site             # default: site.title
+    footer: example.com            # default: site.url without the scheme
+    title_font: fonts/Bold.ttf     # TrueType fonts with glyf outlines;
+    text_font: fonts/Regular.ttf   # default: Noto Sans (Latin only)
+  ```
+
+  Fonts are drawn without kerning. The bundled fonts cover Latin text, and a
+  build warns about title characters the title font lacks. `hyde serve` sets
+  `site.url` to the local address, so set `footer` if the default footer
+  shouldn't say `localhost` while serving.
 
 A plugin is a `hyde.Plugin` (`src/plugin.zig`) with optional hooks: `setup`,
 `generate`, `post_render` and `post_write`. For example:

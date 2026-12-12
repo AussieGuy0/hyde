@@ -210,7 +210,7 @@ fn normalize(a: Allocator, path: []const u8) ![]const u8 {
 }
 
 /// Decode the character references attribute values use (&amp;, &#39;, ...).
-fn decodeEntities(a: Allocator, s: []const u8) ![]const u8 {
+pub fn decodeEntities(a: Allocator, s: []const u8) ![]const u8 {
     if (std.mem.indexOfScalar(u8, s, '&') == null) return s;
     var out = std.ArrayList(u8).empty;
     var i: usize = 0;

@@ -329,6 +329,11 @@ pub const Site = struct {
     /// files copied, by this build.
     written: std.StringHashMapUnmanaged(u64) = .empty,
     copied: std.StringHashMapUnmanaged(incremental.FileStamp) = .empty,
+    /// Content hashes of static files by URL path, for `asset_url` (null
+    /// when no static file has that path).
+    asset_hashes: std.StringHashMapUnmanaged(?u64) = .empty,
+    /// What plugins computed this build, kept for the next (see `keepBlob`).
+    blobs: std.AutoHashMapUnmanaged(u64, []const u8) = .empty,
 
     pub fn init(arena: Allocator, io: std.Io, all_plugins: []const Plugin, options: Options) !*Site {
         const site = try arena.create(Site);
@@ -1237,6 +1242,39 @@ pub const Site = struct {
             try obj.put(e.key_ptr.*, try docsValue(allocator, docs));
         }
         return .{ .object = obj };
+    }
+
+    /// Bytes a plugin computed under `key` in the previous build (when
+    /// serving), to reuse instead of computing them again. `key` should
+    /// hash everything the bytes depend on.
+    pub fn cachedBlob(self: *Site, key: u64) ?[]const u8 {
+        const c = self.cache orelse return null;
+        return c.blobs.get(key);
+    }
+
+    /// Keep bytes a plugin computed for the next build's `cachedBlob`. Only
+    /// what each build keeps is carried over.
+    pub fn keepBlob(self: *Site, key: u64, bytes: []const u8) !void {
+        try self.blobs.put(self.arena, key, bytes);
+    }
+
+    /// The static file served at a URL path ("/css/a.css"), if any.
+    pub fn staticFileAt(self: *const Site, url_path: []const u8) ?*StaticFile {
+        for (self.static_files.items) |f| if (std.mem.eql(u8, f.dest_path, url_path)) return f;
+        for (self.collections.items) |c| {
+            if (!c.writes()) continue;
+            for (c.files.items) |f| if (std.mem.eql(u8, f.dest_path, url_path)) return f;
+        }
+        return null;
+    }
+
+    /// A hash of the content of the static file served at `url_path`, or
+    /// null when there is none. Computed once per build.
+    pub fn assetHash(self: *Site, url_path: []const u8) !?u64 {
+        if (self.asset_hashes.get(url_path)) |h| return h;
+        const h: ?u64 = if (self.staticFileAt(url_path)) |f| incremental.hash(try self.readFile(f.relative_path)) else null;
+        try self.asset_hashes.put(self.arena, try self.arena.dupe(u8, url_path), h);
+        return h;
     }
 
     pub fn collection(self: *const Site, label: []const u8) ?*Collection {

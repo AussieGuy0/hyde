@@ -13,6 +13,7 @@ pub fn register(site: *Site) !void {
     const list = [_]struct { []const u8, liquid.CustomFilterFn }{
         .{ "relative_url", relativeUrl },
         .{ "absolute_url", absoluteUrl },
+        .{ "asset_url", assetUrl },
         .{ "date_to_xmlschema", dateToXmlschema },
         .{ "date_to_rfc822", dateToRfc822 },
         .{ "xml_escape", xmlEscape },
@@ -107,6 +108,23 @@ fn absoluteUrl(a: Allocator, ctx: *const Context, value: Value, args: []Expressi
         input = u;
     };
     return .{ .string = try absoluteUrlOf(a, siteOf(ctx), try str(a, input)) };
+}
+
+/// `asset_url`: a static file's `relative_url` with a hash of its content
+/// appended (`/css/a.css?v=1a2b3c4d`), so browsers fetch it again exactly
+/// when it changes. It is an error if no static file has that path.
+fn assetUrl(a: Allocator, ctx: *const Context, value: Value, args: []Expression) anyerror!Value {
+    _ = args;
+    if (value == .nil) return .nil;
+    const site = siteOf(ctx);
+    const input = try str(a, value);
+    const path = try util.unescapePath(a, try ensureLeadingSlash(a, input));
+    const h = try site.assetHash(path) orelse {
+        try ctx.setErrorDetail("asset_url: no static file at '{s}'", .{path});
+        return error.AssetNotFound;
+    };
+    if (site.tracking) |d| try d.addAsset(site.arena, path, h);
+    return .{ .string = try std.fmt.allocPrint(a, "{s}?v={x:0>8}", .{ try relativeUrlOf(a, site, input), @as(u32, @truncate(h)) }) };
 }
 
 fn toTime(ctx: *const Context, v: Value) ?util.Time {
