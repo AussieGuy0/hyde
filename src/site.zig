@@ -1272,9 +1272,25 @@ pub const Site = struct {
     /// null when there is none. Computed once per build.
     pub fn assetHash(self: *Site, url_path: []const u8) !?u64 {
         if (self.asset_hashes.get(url_path)) |h| return h;
-        const h: ?u64 = if (self.staticFileAt(url_path)) |f| incremental.hash(try self.readFile(f.relative_path)) else null;
-        try self.asset_hashes.put(self.arena, try self.arena.dupe(u8, url_path), h);
-        return h;
+        const bytes = try self.assetBytes(std.heap.page_allocator, url_path) orelse return null;
+        std.heap.page_allocator.free(bytes);
+        return self.asset_hashes.get(url_path).?;
+    }
+
+    /// The content of the static file served at `url_path`, owned by `gpa`,
+    /// or null when there is none. Also notes its hash for `assetHash`.
+    pub fn assetBytes(self: *Site, gpa: Allocator, url_path: []const u8) !?[]u8 {
+        const f = self.staticFileAt(url_path) orelse {
+            try self.asset_hashes.put(self.arena, try self.arena.dupe(u8, url_path), null);
+            return null;
+        };
+        const path = try std.fs.path.join(self.arena, &.{ self.source, f.relative_path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, gpa, .limited(1 << 30)) catch |err|
+            return self.fail("could not read {s}: {s}", .{ path, @errorName(err) });
+        if (!self.asset_hashes.contains(url_path)) {
+            try self.asset_hashes.put(self.arena, try self.arena.dupe(u8, url_path), incremental.hash(bytes));
+        }
+        return bytes;
     }
 
     pub fn collection(self: *const Site, label: []const u8) ?*Collection {

@@ -82,6 +82,25 @@ Everything else is a plugin in `plugins/`, enabled by name in the config's
   build warns about title characters the title font lacks. `hyde serve` sets
   `site.url` to the local address, so set `footer` if the default footer
   shouldn't say `localhost` while serving.
+- `images`: gives every `<img>` of a local image its `width` and `height`,
+  read from the file (PNG, JPEG, GIF, WebP, AVIF, ICO, and SVGs with
+  absolute sizes), so the page doesn't jump while the image loads. All but
+  the first image of a page get `loading="lazy" decoding="async"`, except
+  icons of 64px or less. Attributes already on a tag are kept, so add
+  `loading="eager"` to keep an image from being lazy. Because the sizes are
+  in pixels, a stylesheet that shrinks images with `max-width: 100%` also
+  needs `height: auto`. It also warns about image files over `max_size`,
+  about images without alt text (skipped for `role="presentation"` or
+  `aria-hidden="true"`), and about images loaded over `http://`. Every
+  setting is optional:
+
+  ```yaml
+  images:
+    dimensions: true   # add width and height
+    lazy: true         # add loading="lazy"
+    max_size: 300kb    # warn about larger files (false: never)
+    alt: true          # warn about images without alt text
+  ```
 
 A plugin is a `hyde.Plugin` (`src/plugin.zig`) with optional hooks: `setup`,
 `generate`, `post_render` and `post_write`. For example:

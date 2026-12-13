@@ -174,7 +174,7 @@ fn isHtml(ext: []const u8) bool {
 }
 
 /// Whether a link starts with a URL scheme ("https:", "mailto:", ...).
-fn hasScheme(link: []const u8) bool {
+pub fn hasScheme(link: []const u8) bool {
     for (link, 0..) |ch, i| {
         if (ch == ':') return i > 0;
         if (!(std.ascii.isAlphanumeric(ch) or ch == '+' or ch == '-' or ch == '.')) return false;
@@ -184,13 +184,13 @@ fn hasScheme(link: []const u8) bool {
 }
 
 /// `link` relative to the page at `page_url`.
-fn joinRelative(a: Allocator, page_url: []const u8, link: []const u8) ![]const u8 {
+pub fn joinRelative(a: Allocator, page_url: []const u8, link: []const u8) ![]const u8 {
     const dir = if (std.mem.lastIndexOfScalar(u8, page_url, '/')) |i| page_url[0 .. i + 1] else "/";
     return std.fmt.allocPrint(a, "{s}{s}", .{ dir, link });
 }
 
 /// Resolve "." and ".." segments, keeping a trailing slash.
-fn normalize(a: Allocator, path: []const u8) ![]const u8 {
+pub fn normalize(a: Allocator, path: []const u8) ![]const u8 {
     var parts = std.ArrayList([]const u8).empty;
     var it = std.mem.splitScalar(u8, path, '/');
     while (it.next()) |p| {
@@ -250,13 +250,13 @@ pub fn decodeEntities(a: Allocator, s: []const u8) ![]const u8 {
 
 /// The start tags of an HTML document, skipping comments and the contents
 /// of <script>, <style> and <textarea>.
-const TagIterator = struct {
+pub const TagIterator = struct {
     html: []const u8,
     pos: usize = 0,
 
-    const Tag = struct { name: []const u8, attrs: []const u8 };
+    pub const Tag = struct { name: []const u8, attrs: []const u8 };
 
-    fn next(self: *TagIterator) ?Tag {
+    pub fn next(self: *TagIterator) ?Tag {
         const h = self.html;
         while (std.mem.indexOfScalarPos(u8, h, self.pos, '<')) |lt| {
             self.pos = lt + 1;
@@ -301,13 +301,13 @@ fn indexOfIgnoreCase(h: []const u8, start: usize, needle: []const u8) ?usize {
 }
 
 /// The attributes in a start tag's text (after its name).
-const AttrIterator = struct {
+pub const AttrIterator = struct {
     s: []const u8,
     pos: usize = 0,
 
-    const Attr = struct { name: []const u8, value: []const u8 };
+    pub const Attr = struct { name: []const u8, value: []const u8 };
 
-    fn next(self: *AttrIterator) ?Attr {
+    pub fn next(self: *AttrIterator) ?Attr {
         const s = self.s;
         while (true) {
             while (self.pos < s.len and (std.ascii.isWhitespace(s[self.pos]) or s[self.pos] == '/')) self.pos += 1;

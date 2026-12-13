@@ -10,6 +10,7 @@ pub const all = [_]hyde.Plugin{
     @import("redirect_from.zig").plugin,
     @import("feed.zig").plugin,
     @import("social_cards.zig").plugin,
+    @import("images.zig").plugin,
     // Last, so it sees the pages the others add.
     @import("sitemap.zig").plugin,
 };
@@ -21,4 +22,5 @@ test {
     _ = @import("redirect_from.zig");
     _ = @import("sitemap.zig");
     _ = @import("social_cards.zig");
+    _ = @import("images.zig");
 }
